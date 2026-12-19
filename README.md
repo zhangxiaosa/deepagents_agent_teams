@@ -1,5 +1,7 @@
 # YAML 驱动的 DeepAgents 业务 Agent 与 LangGraph DAG 编排 Demo
 
+> 排版增强版：使用浏览器打开 [`README.html`](README.html)。
+
 ## 0. 版本说明
 
 云主机已验证环境：
@@ -18,20 +20,20 @@
 
 ```mermaid
 flowchart LR
-    User[用户研发任务] --> Planner[主规划 DeepAgent]
-    Catalog[YAML Agent 目录] --> Planner
-    Planner -->|submit_workflow(WorkflowSpec)| Validator[Pydantic Schema + 图静态校验]
-    Validator --> Compiler[DAGCompiler]
-    Compiler --> Graph[LangGraph StateGraph]
+    User["用户研发任务"] --> Planner["主规划 DeepAgent"]
+    Catalog["YAML Agent 目录"] --> Planner
+    Planner -->|"submit_workflow(WorkflowSpec)"| Validator["Pydantic Schema + 图静态校验"]
+    Validator --> Compiler["DAGCompiler"]
+    Compiler --> Graph["LangGraph StateGraph"]
 
-    Graph --> Migrate[源码迁移 Agent]
-    Graph --> Optimize[源码优化 Agent]
-    Graph --> Tune[性能调优 Agent]
-    Graph --> Approval[人工审批节点]
-    Graph --> SensitiveTool[敏感文件工具 interrupt]
+    Graph --> Migrate["源码迁移 Agent"]
+    Graph --> Optimize["源码优化 Agent"]
+    Graph --> Tune["性能调优 Agent"]
+    Graph --> Approval["人工审批节点"]
+    Graph --> SensitiveTool["敏感文件工具 interrupt"]
 
-    Graph --> Checkpointer[(SQLite Checkpointer)]
-    Approval --> Resume[Command resume]
+    Graph --> Checkpointer[("SQLite Checkpointer")]
+    Approval --> Resume["Command resume"]
     SensitiveTool --> Resume
     Resume --> Graph
 ```
