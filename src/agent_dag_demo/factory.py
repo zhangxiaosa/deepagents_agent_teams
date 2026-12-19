@@ -9,6 +9,7 @@ from typing import Any
 from deepagents import FilesystemPermission, create_deep_agent
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
+from langchain_openai import ChatOpenAI
 
 from .config import AgentSpec
 from .tools import build_tools, workspace_root
@@ -19,14 +20,28 @@ def build_chat_model(model_ref: str | None = None) -> BaseChatModel:
 
     - 显式 model_ref 优先，例如 openai:gpt-4.1-mini；
     - 否则读取 OPENAI_MODEL；
-    - OPENAI_BASE_URL/OPENAI_API_KEY 由 LangChain/OpenAI SDK 自动读取，
-      可对接 OpenAI 兼容网关。
+    - 配置了 OPENAI_BASE_URL 或使用 deepseek: 前缀时，按 OpenAI Chat
+      Completions 兼容协议创建客户端，避免误用 OpenAI Responses API。
     """
 
     ref = model_ref or os.getenv("OPENAI_MODEL", "openai:gpt-4.1-mini")
-    if ":" not in ref:
-        ref = f"openai:{ref}"
-    return init_chat_model(ref, temperature=0.2)
+    provider, _, model_name = ref.partition(":")
+    if not model_name:
+        provider, model_name = "openai", provider
+
+    base_url = os.getenv("OPENAI_BASE_URL")
+    api_key = os.getenv("OPENAI_API_KEY")
+
+    if base_url or provider == "deepseek":
+        return ChatOpenAI(
+            model=model_name,
+            api_key=api_key,
+            base_url=base_url or "https://api.deepseek.com",
+            temperature=0.2,
+            use_responses_api=False,
+        )
+
+    return init_chat_model(f"{provider}:{model_name}", temperature=0.2)
 
 
 def _permission_path(pattern: str) -> str:
