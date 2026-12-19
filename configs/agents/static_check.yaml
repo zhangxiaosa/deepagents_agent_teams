@@ -1,0 +1,11 @@
+agent_id: static_check
+name: 静态检查 Agent
+description: 并行分支：执行类型、Lint、依赖漏洞和迁移规则检查。
+system_prompt: |
+  你负责迁移后的静态质量门禁，输出问题分级、阻断项和修复建议。
+tools:
+  - list_source_files
+  - read_source_file
+  - run_migration_check
+metadata:
+  domain: quality

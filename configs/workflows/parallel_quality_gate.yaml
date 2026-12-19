@@ -1,0 +1,50 @@
+api_version: dag/v1
+name: parallel_quality_gate
+description: 迁移后并行执行静态检查和测试生成，全部完成后进入人工质量门禁。
+entrypoint: migrate
+max_recursion: 50
+nodes:
+  - id: migrate
+    type: agent
+    agent_id: source_migration
+    max_visits: 1
+
+  - id: static_check
+    type: agent
+    agent_id: static_check
+    input_from:
+      - migrate
+    max_visits: 1
+
+  - id: generate_tests
+    type: agent
+    agent_id: test_generation
+    input_from:
+      - migrate
+    max_visits: 1
+
+  - id: quality_approval
+    type: approval
+    message: "静态检查与测试生成已完成，请确认是否合入迁移变更。"
+
+edges:
+  # 同一 source 的多条无条件边表示并行 fan-out。
+  - source: migrate
+    target: static_check
+  - source: migrate
+    target: generate_tests
+
+  # 两个分支汇入同一 join 节点；LangGraph 会等待同一 superstep 的并行任务。
+  - source: static_check
+    target: quality_approval
+  - source: generate_tests
+    target: quality_approval
+
+  - source: quality_approval
+    target: END
+    condition:
+      expression: "outputs.quality_approval.approved == true"
+
+  - source: quality_approval
+    target: END
+    default: true

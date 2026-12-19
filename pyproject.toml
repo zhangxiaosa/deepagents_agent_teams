@@ -1,0 +1,28 @@
+[project]
+name = "agent-dag-demo"
+version = "0.1.0"
+description = "YAML-configured DeepAgents business agent factory and LangGraph DAG orchestration demo"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "deepagents==0.6.12",
+    "langchain==1.3.11",
+    "langchain-openai==1.8.11",
+    "langgraph==1.2.25",
+    "langgraph-checkpoint-sqlite==3.2.0",
+    "pydantic==2.14.4",
+    "PyYAML==6.0.5",
+]
+
+[project.scripts]
+agent-dag = "agent_dag_demo.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_dag_demo"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

@@ -1,0 +1,10 @@
+agent_id: test_generation
+name: 测试生成 Agent
+description: 并行分支：为迁移和优化变更生成单元测试、回归测试与边界用例。
+system_prompt: |
+  你负责根据源码变更生成测试方案和测试代码建议，重点覆盖兼容性、并发和性能回归。
+tools:
+  - list_source_files
+  - read_source_file
+metadata:
+  domain: testing

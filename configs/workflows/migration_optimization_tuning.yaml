@@ -1,0 +1,83 @@
+api_version: dag/v1
+name: migration_optimization_tuning
+description: 源码迁移、人工确认、源码优化、性能调优与有限循环回归。
+entrypoint: migrate
+max_recursion: 80
+nodes:
+  - id: migrate
+    type: agent
+    agent_id: source_migration
+    max_visits: 2
+    retry:
+      max_attempts: 2
+      initial_delay_seconds: 0.5
+      backoff_multiplier: 2
+
+  - id: migration_approval
+    type: approval
+    message: "迁移 Agent 可能读取敏感配置或产生高风险变更，请确认是否进入优化阶段。"
+
+  - id: optimize
+    type: agent
+    agent_id: source_optimization
+    input_from:
+      - migration_approval
+    max_visits: 3
+    retry:
+      max_attempts: 2
+
+  - id: tune
+    type: agent
+    agent_id: performance_tuning
+    input_from:
+      - optimize
+    max_visits: 3
+    retry:
+      max_attempts: 2
+
+edges:
+  - source: migrate
+    target: migration_approval
+
+  - source: migration_approval
+    target: optimize
+    condition:
+      expression: "outputs.migration_approval.approved == true"
+      description: 用户批准迁移方案
+
+  - source: migration_approval
+    target: END
+    condition:
+      expression: "outputs.migration_approval.approved == false"
+      description: 用户拒绝后终止
+
+  - source: optimize
+    target: tune
+    condition:
+      on_status: success
+
+  - source: optimize
+    target: END
+    condition:
+      on_status: failed
+      description: 重试后仍失败，终止；生产中可改为 fallback 节点
+
+  - source: tune
+    target: END
+    condition:
+      on_status: failed
+
+  - source: tune
+    target: optimize
+    label: performance_regression_loop
+    condition:
+      expression: >-
+        outputs.tune.status == "success"
+        and iterations.optimize < 3
+        and "PERFORMANCE_REGRESSED=TRUE" in outputs.tune.output
+      description: 性能仍回归且未超过优化轮次，回到优化节点
+
+  - source: tune
+    target: END
+    default: true
+    description: 指标达标、轮次耗尽或无需继续时结束

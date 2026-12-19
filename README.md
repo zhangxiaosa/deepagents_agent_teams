@@ -1,0 +1,447 @@
+# YAML 驱动的 DeepAgents 业务 Agent 与 LangGraph DAG 编排 Demo
+
+## 0. 版本说明
+
+云主机已验证环境：
+
+- Python `3.12.11`
+- `deepagents==0.6.12`
+- `langchain==1.3.11`
+- `langchain-core==1.9.5`
+- `langgraph==1.2.25`
+- `langgraph-checkpoint-sqlite==3.2.0`
+- `pydantic==2.14.4`
+
+注意：公共 PyPI 上不存在 `deepagents==0.6.13`，`0.6.x` 当前可安装的最高版本是 `0.6.12`。因此本 Demo 按 `0.6.12` 的 `create_deep_agent(model, tools, system_prompt, permissions, name)` API 实现并完成测试。如果内部源存在 `0.6.13`，将 `pyproject.toml` 中的版本改成 `0.6.13` 后重新安装即可。
+
+## 1. 总体架构
+
+```mermaid
+flowchart LR
+    User[用户研发任务] --> Planner[主规划 DeepAgent]
+    Catalog[YAML Agent 目录] --> Planner
+    Planner -->|submit_workflow(WorkflowSpec)| Validator[Pydantic Schema + 图静态校验]
+    Validator --> Compiler[DAGCompiler]
+    Compiler --> Graph[LangGraph StateGraph]
+
+    Graph --> Migrate[源码迁移 Agent]
+    Graph --> Optimize[源码优化 Agent]
+    Graph --> Tune[性能调优 Agent]
+    Graph --> Approval[人工审批节点]
+    Graph --> SensitiveTool[敏感文件工具 interrupt]
+
+    Graph --> Checkpointer[(SQLite Checkpointer)]
+    Approval --> Resume[Command resume]
+    SensitiveTool --> Resume
+    Resume --> Graph
+```
+
+核心原则：
+
+1. **业务 Agent 实例由 YAML 配置生成**，包括 `system_prompt`、工具、敏感路径审批规则。
+2. **主 Agent 只做规划和 DAG 生成，不直接执行迁移/优化/调优任务**。
+3. **DAGCompiler 是唯一负责把 Schema 转成 LangGraph 图的组件**。
+4. **WorkflowEngine 负责运行、流式消费、中断识别、审批恢复和 checkpoint 持久化**。
+5. 业务子图不单独配置 checkpointer，中断统一由父 DAG 的 checkpointer 持久化，避免父子线程状态分裂。
+
+## 2. 目录结构
+
+```text
+agent-dag-demo/
+├── configs/
+│   ├── agents/                         # 业务 Agent YAML
+│   │   ├── source_migration.yaml
+│   │   ├── source_optimization.yaml
+│   │   ├── performance_tuning.yaml
+│   │   ├── static_check.yaml
+│   │   └── test_generation.yaml
+│   └── workflows/                      # DAG YAML 示例
+│       ├── migration_optimization_tuning.yaml
+│       └── parallel_quality_gate.yaml
+├── demo_workspace/                     # 文件工具的安全工作区
+│   ├── sample.py
+│   └── secrets/api_key.txt
+├── src/agent_dag_demo/
+│   ├── schemas.py                      # DAG Schema 与静态校验
+│   ├── conditions.py                   # 安全条件表达式求值
+│   ├── config.py                       # YAML 加载
+│   ├── tools.py                        # 业务工具与敏感文件 interrupt
+│   ├── factory.py                      # create_deep_agent 工厂
+│   ├── planner.py                      # 主 Agent、提示词和规划工具
+│   ├── state.py                        # LangGraph 状态与 reducer
+│   ├── compiler.py                     # Schema -> StateGraph
+│   ├── engine.py                       # 运行、流式、审批恢复
+│   └── cli.py
+└── tests/test_dag_engine.py
+```
+
+## 3. DAG Schema 设计
+
+完整 JSON Schema 可通过以下命令输出：
+
+```bash
+agent-dag schema > configs/workflow.schema.json
+```
+
+一个支持“串行 + 审批 + 失败分支 + 循环”的最小结构如下：
+
+```yaml
+api_version: dag/v1
+name: migration_optimization_tuning
+entrypoint: migrate
+
+nodes:
+  - id: migrate
+    type: agent
+    agent_id: source_migration
+    max_visits: 2
+    retry:
+      max_attempts: 2
+      initial_delay_seconds: 0.5
+      backoff_multiplier: 2
+
+  - id: migration_approval
+    type: approval
+    message: "是否进入优化阶段？"
+
+  - id: optimize
+    type: agent
+    agent_id: source_optimization
+    max_visits: 3
+
+  - id: tune
+    type: agent
+    agent_id: performance_tuning
+    max_visits: 3
+
+edges:
+  - source: migrate
+    target: migration_approval
+
+  - source: migration_approval
+    target: optimize
+    condition:
+      expression: "outputs.migration_approval.approved == true"
+
+  - source: migration_approval
+    target: END
+    condition:
+      expression: "outputs.migration_approval.approved == false"
+
+  - source: optimize
+    target: tune
+    condition:
+      on_status: success
+
+  - source: optimize
+    target: END
+    condition:
+      on_status: failed
+
+  - source: tune
+    target: optimize
+    condition:
+      expression: >-
+        outputs.tune.status == "success"
+        and iterations.optimize < 3
+        and "PERFORMANCE_REGRESSED=TRUE" in outputs.tune.output
+
+  - source: tune
+    target: END
+    default: true
+```
+
+### 3.1 节点类型
+
+- `agent`：绑定一个 YAML 中定义的 DeepAgent。
+- `approval`：显式人工审批节点，通过 LangGraph `interrupt()` 暂停。
+
+### 3.2 条件表达式
+
+表达式只允许：
+
+- 常量、变量、属性访问和下标；
+- `and`、`or`、`not`；
+- `==`、`!=`、`<`、`<=`、`>`、`>=`、`in`、`not in`。
+
+禁止函数调用、属性执行、导入和任意 Python `eval`。可用上下文为：
+
+```text
+task
+artifacts
+outputs.<node_id>.status
+outputs.<node_id>.output
+outputs.<node_id>.error
+iterations.<node_id>
+```
+
+同时兼容 YAML/JSON 风格的 `true`、`false`、`null`。
+
+### 3.3 校验分层
+
+`WorkflowSpec` 在 Pydantic 层完成：
+
+- 节点 ID 格式、唯一性和保留字校验；
+- `entrypoint`、边 source/target 存在性校验；
+- `condition.expression` 语法和 AST 白名单校验；
+- `default` 边唯一性校验；
+- 并行 fan-out 与条件路由混用校验；
+- entrypoint 可达性校验；
+- 循环 SCC 必须包含受控路由/default 边的校验。
+
+加载 YAML 时还会校验：
+
+- `agent_id` 是否存在于 Agent 目录；
+- `fallback_node` 是否存在。
+
+## 4. 主 Agent 的提示词与工具
+
+主 Agent 由 `planner.py` 创建，系统提示词核心约束是：
+
+- 只能从 Agent 目录选择 `agent_id`；
+- 必须显式处理失败分支、循环退出和人工审批；
+- 不能假设敏感操作会自动批准；
+- 最终必须调用 `submit_workflow`，而不是只在聊天文本里输出 JSON。
+
+它有四个编排工具：
+
+| 工具 | 作用 |
+|---|---|
+| `list_business_agents` | 列出所有 YAML 业务 Agent、职责和工具 |
+| `get_business_agent` | 查看单个 Agent 的完整提示词、工具和审批路径 |
+| `validate_workflow` | 只校验 DAG，不提交，供模型自我修复 |
+| `submit_workflow` | 提交最终 WorkflowSpec；校验失败时把错误返回给模型继续修改 |
+
+`submit_workflow` 的入参是完整 WorkflowSpec 对象。校验错误不会以异常中断主 Agent，而是作为工具结果返回，使主 Agent 能根据 Pydantic 错误自动修正。
+
+主 Agent 还通过 `FilesystemPermission(mode="deny")` 显式拒绝内置文件读写，避免规划 Agent 误操作业务仓库。
+
+## 5. 谁创建和运行 LangGraph DAG
+
+### 5.1 DAGCompiler
+
+`DAGCompiler.compile(spec, checkpointer)` 负责：
+
+1. 为每个 `agent` 节点生成统一执行包装器；
+2. 为每个 `approval` 节点生成审批函数；
+3. 添加 `START -> entrypoint`；
+4. 把普通边、条件边、default 边和并行 fan-out 转成 LangGraph 边；
+5. 为无出边节点添加到 `END` 的边；
+6. 编译并绑定 checkpointer。
+
+Agent 包装器统一处理：
+
+- 上游输出拼装；
+- `input_template` 渲染；
+- 调用 `deepagents.create_deep_agent()` 返回的编译图；
+- 输出标准化为 `{status, output, error, attempts, visits}`；
+- 异常重试；
+- `max_visits` 循环熔断；
+- `GraphInterrupt` 原样向上抛出。
+
+### 5.2 WorkflowEngine
+
+`WorkflowEngine.run()` 负责：
+
+- 使用 `thread_id` 和 SQLite/内存 checkpointer 运行；
+- 消费 `graph.stream(..., stream_mode="updates")`；
+- 判断图是完成还是暂停；
+- 提取一个或多个 interrupt payload；
+- 调用审批回调；
+- 使用 `Command(resume=...)` 恢复；
+- 返回最终 `outputs`、`artifacts` 和中断信息。
+
+同一 `thread_id` 可以跨进程恢复。CLI 中断后会打印 thread id，再次用相同 `--thread-id` 执行即可继续。
+
+## 6. 流式问题怎么处理
+
+当前 Demo 使用节点级更新流：
+
+```python
+graph.stream(input, config, stream_mode="updates")
+```
+
+每次返回某个节点写入的 state update，适合展示“哪个 Agent 成功/失败/等待审批”。
+
+如果需要 DeepAgent 内部的 token 级输出，应扩展为多流模式：
+
+```python
+graph.astream(
+    input,
+    config,
+    stream_mode=["messages", "updates", "custom"],
+)
+```
+
+注意：
+
+- 业务 Agent 是嵌套子图，消息可能带命名空间，不能假设所有 chunk 都属于父图当前节点；
+- token 流和最终节点输出是两类事件，应分别渲染；
+- interrupt 会结束当前 stream，恢复后会在同一 thread 上产生新的 stream；
+- 审批等待期间不应占用工作线程或 SSE 连接，生产环境应把 interrupt 事件持久化后推送给审批中心，恢复时再按 `thread_id + interrupt_id` 调用 `Command`。
+
+## 7. 失败、重试、敏感文件与人工审批
+
+### 7.1 普通异常与重试
+
+Agent 节点按 YAML 配置执行指数退避重试。重试耗尽后不会吞掉状态，而是写入：
+
+```python
+outputs[node_id] = {
+    "status": "failed",
+    "error": "...",
+    "attempts": 3,
+}
+```
+
+DAG 可以通过 `on_status: failed` 边进入降级节点、人工处理节点或直接结束。Schema 也保留了 `fallback_node` 字段，便于后续扩展自动 fallback 路由。
+
+### 7.2 循环熔断
+
+循环回边必须有明确条件。运行时还有两层保护：
+
+- 节点 `max_visits`：限制同一节点被激活次数；
+- `WorkflowSpec.max_recursion`：映射到 LangGraph `recursion_limit`。
+
+超过 `max_visits` 后节点写入 failed 状态，由失败分支或兜底路由处理。
+
+### 7.3 敏感文件读取
+
+`read_source_file` 工具检测 `secrets/`、`.env`、`.pem`、`.key` 等路径，调用：
+
+```python
+decision = interrupt({
+    "type": "sensitive_file_read_approval",
+    "path": path,
+    "reason": "...",
+})
+```
+
+用户批准后，`interrupt()` 返回 `Command(resume=...)` 中的值，工具继续读取；拒绝则抛出 `PermissionError`，随后进入 Agent 重试或失败分支。
+
+此外，YAML 中的 `interrupt_paths` 会转换为 DeepAgents 原生 `FilesystemPermission(mode="interrupt")`，用于约束 DeepAgents 内置文件工具。
+
+### 7.4 显式审批节点
+
+`approval` 节点用于业务阶段门禁，例如“迁移方案确认后才能优化”。审批结果写入：
+
+```python
+outputs.approval_node.approved
+artifacts["approval:approval_node"]
+```
+
+条件边据此选择继续或终止。
+
+## 8. 并行与汇聚
+
+同一 source 的多条无条件边表示并行 fan-out：
+
+```yaml
+edges:
+  - source: migrate
+    target: static_check
+  - source: migrate
+    target: generate_tests
+
+  - source: static_check
+    target: quality_approval
+  - source: generate_tests
+    target: quality_approval
+```
+
+LangGraph 会并行执行两个分支，并在汇聚节点等待同一轮并行任务完成。
+
+并行节点不能覆盖同一个 state key，因此本 Demo 使用按节点 ID 隔离的 reducer：
+
+- `outputs`：dict merge；
+- `artifacts`：dict merge；
+- `iterations`：dict merge；
+- `messages`：LangGraph `add_messages`。
+
+如果后续需要动态数量的并行分支，例如对 N 个代码仓库同时迁移，应扩展 Schema 支持 `map` 节点，并在编译器中生成 LangGraph `Send`，而不是在静态 YAML 中枚举大量边。
+
+## 9. 本地运行
+
+```bash
+cd agent-dag-demo
+
+uv venv --python 3.12
+uv pip install -e .
+
+cp .env.example .env
+# 编辑 .env，填入 OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL
+```
+
+查看 Agent：
+
+```bash
+agent-dag agents
+```
+
+校验工作流：
+
+```bash
+agent-dag validate configs/workflows/migration_optimization_tuning.yaml
+agent-dag validate configs/workflows/parallel_quality_gate.yaml
+```
+
+运行串行 + 循环 + 审批示例：
+
+```bash
+agent-dag run \
+  configs/workflows/migration_optimization_tuning.yaml \
+  --task "将 user-service 从旧版 RPC SDK 迁移到新版，并完成优化和性能调优"
+```
+
+无人值守演示自动批准：
+
+```bash
+agent-dag run \
+  configs/workflows/migration_optimization_tuning.yaml \
+  --task "演示任务" \
+  --auto-approve
+```
+
+中断后使用相同 thread 恢复：
+
+```bash
+agent-dag run configs/workflows/migration_optimization_tuning.yaml \
+  --task "演示任务" \
+  --thread-id <上一次输出的 thread_id>
+```
+
+让主 Agent 自动生成 DAG：
+
+```bash
+agent-dag plan \
+  "先迁移 order-service，再做静态检查和测试生成，最后进入人工合入门禁" \
+  -o configs/workflows/generated.yaml
+```
+
+## 10. 测试
+
+测试使用 FakeAgent，不依赖真实模型 API：
+
+```bash
+pytest -q
+```
+
+当前覆盖：
+
+- 全部 YAML Schema 校验；
+- 无条件循环拒绝；
+- 串行 DAG；
+- 并行 fan-out/fan-in；
+- 条件循环和 `max_visits`；
+- interrupt 后使用同一 thread 恢复。
+
+敏感文件工具的中断/恢复也已通过独立 LangGraph 脚本验证。
+
+## 11. 后续生产化建议
+
+1. 将 SQLite checkpointer 替换为 Postgres/Redis 等共享存储，支持多副本部署。
+2. 审批中断事件接入企业审批系统，而不是只依赖 CLI 输入。
+3. 为 Agent 输出增加结构化 response schema，使性能回归等路由条件不再依赖文本标记。
+4. 增加 OpenTelemetry/LangSmith trace，将父图节点、子 Agent、工具调用和 token 用量关联到同一 `thread_id`。
+5. 为工具增加沙箱、路径白名单、命令白名单和密钥扫描。
+6. 动态 map-reduce 场景增加 `Send` 类型节点；长循环增加人工终止和超时策略。
