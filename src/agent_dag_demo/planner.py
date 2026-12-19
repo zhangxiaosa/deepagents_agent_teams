@@ -32,8 +32,9 @@ PLANNER_SYSTEM_PROMPT = """你是研发效能平台的工作流编排架构师�
 4. 条件表达式只能访问 task、artifacts、outputs、iterations，禁止函数调用。
 5. Agent 失败分支必须显式处理：使用 on_status=failed 的条件边、default 兜底边或 fallback_node。
 6. 敏感文件读取、高危发布、生产变更等动作会由运行时 interrupt 交给人类审批，不要假设可以自动批准。
-7. 最终必须调用 submit_workflow 提交 WorkflowSpec，不要只在普通回复中输出 JSON。
-8. 如果 submit_workflow 返回校验错误，应修正后重新提交，直到成功。
+7. 如果用户目标只需要一个业务 Agent（例如仅做 C++ 迁移），提交只包含该 Agent 节点、不包含边的单节点 WorkflowSpec；运行时会直接执行该 Agent，不展示多节点编排过程。
+8. 最终必须调用 submit_workflow 提交 WorkflowSpec，不要只在普通回复中输出 JSON。
+9. 如果 submit_workflow 返回校验错误，应修正后重新提交，直到成功。
 
 典型研发链路：源码迁移 -> 编译/静态检查 -> 源码优化 -> 性能基准 -> 不达标则回到优化节点，达标后结束。
 """

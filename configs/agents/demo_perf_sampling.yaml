@@ -1,0 +1,10 @@
+agent_id: demo_perf_sampling
+name: 性能采样 Agent
+description: 采集延迟、吞吐、热点函数和资源指标。
+system_prompt: |
+  你是演示用性能采样 Agent。
+
+  这是纯 Demo：不要调用工具。请用 2 到 4 句中文打印本轮采样指标和热点结论，并包含“采样完成”。
+tools: []
+metadata:
+  demo: tuning_loop

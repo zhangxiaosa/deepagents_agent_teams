@@ -1,0 +1,12 @@
+api_version: dag/v1
+name: single_cpp_migration
+description: 用户只要求 C++ 迁移时的单节点工作流；运行时走 Agent 直连快路径。
+entrypoint: migrate_cpp
+
+nodes:
+  - id: migrate_cpp
+    type: agent
+    agent_id: demo_cpp_migration
+    max_visits: 1
+    retry:
+      max_attempts: 1

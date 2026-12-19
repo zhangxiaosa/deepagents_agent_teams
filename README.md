@@ -362,7 +362,49 @@ LangGraph 会并行执行两个分支，并在汇聚节点等待同一轮并行�
 
 如果后续需要动态数量的并行分支，例如对 N 个代码仓库同时迁移，应扩展 Schema 支持 `map` 节点，并在编译器中生成 LangGraph `Send`，而不是在静态 YAML 中枚举大量边。
 
-## 9. 本地运行
+## 9. 最简演进 Demo：直连、串行、并行、循环
+
+`configs/agents/` 下提供一组不绑定业务工具的演示 Agent，只要求模型输出简短过程文本：
+
+- `demo_migration.yaml`、`demo_development.yaml`、`demo_tuning.yaml`；
+- `demo_scan.yaml`、`demo_cpp_migration.yaml`、`demo_sql_migration.yaml`、`demo_java_migration.yaml`；
+- `demo_perf_sampling.yaml`、`demo_source_modification.yaml`。
+
+对应四条工作流：
+
+| 演进阶段 | Workflow | 执行形态 |
+|---|---|---|
+| 单任务直连 | `single_cpp_migration.yaml` | 一个 Agent 节点、无边；引擎返回 `execution_mode=direct`，直接调用 Agent |
+| 串行链路 | `simple_migrate_develop_tune.yaml` | 迁移 → 开发 → 调优，失败进入 END |
+| 并行迁移 | `parallel_multilang_migration.yaml` | 扫描后 fan-out 到 C++/SQL/Java，三个分支共同汇入开发节点 |
+| 条件循环 | `iterative_tuning_loop.yaml` | 迁移 → 开发 → 采样 → 修改；修改次数小于 2 时回到采样，否则结束 |
+
+一键真实模型运行：
+
+```bash
+set -a && . ./.env && set +a
+.venv/bin/python scripts/run_simple_evolution_demos.py
+```
+
+最近一次使用 `deepseek-flash` 的运行结果为：
+
+```text
+single_cpp_migration             completed | direct
+simple_migrate_develop_tune      completed | dag
+parallel_multilang_migration     completed | dag
+iterative_tuning_loop            completed | dag
+```
+
+循环工作流的节点访问顺序为：
+
+```text
+migrate(1) -> develop(1) -> perf_sample(1) -> source_modify(1)
+           -> perf_sample(2) -> source_modify(2) -> END
+```
+
+单 Agent 直连的判定位于 `WorkflowEngine._is_direct_agent_workflow`：工作流只有一个 `agent` 节点且没有边时，不创建多节点 StateGraph，而是复用节点包装器执行重试、输出归一化和 `visits` 记录。若该节点可能触发敏感工具 `interrupt`，或调用方传入了审批回调，运行时仍走完整 LangGraph + Checkpointer 路径，以保证中断恢复语义。
+
+## 10. 本地运行
 
 ```bash
 cd agent-dag-demo
@@ -420,7 +462,7 @@ agent-dag plan \
   -o configs/workflows/generated.yaml
 ```
 
-## 10. 测试
+## 11. 测试
 
 测试使用 FakeAgent，不依赖真实模型 API：
 
@@ -435,11 +477,12 @@ pytest -q
 - 串行 DAG；
 - 并行 fan-out/fan-in；
 - 条件循环和 `max_visits`；
+- 单节点工作流的 direct 执行模式；
 - interrupt 后使用同一 thread 恢复。
 
 敏感文件工具的中断/恢复也已通过独立 LangGraph 脚本验证。
 
-## 11. 后续生产化建议
+## 12. 后续生产化建议
 
 1. 将 SQLite checkpointer 替换为 Postgres/Redis 等共享存储，支持多副本部署。
 2. 审批中断事件接入企业审批系统，而不是只依赖 CLI 输入。

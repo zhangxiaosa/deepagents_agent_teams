@@ -88,6 +88,25 @@ def test_serial_workflow_runs_and_records_outputs():
     assert result.outputs["tune"]["status"] == "success"
 
 
+def test_single_agent_workflow_uses_direct_execution_mode():
+    spec = load_workflow(
+        WORKFLOW_DIR / "single_cpp_migration.yaml",
+        load_agent_catalog(AGENT_DIR),
+    )
+    cpp_agent = FakeAgent("cpp migration done")
+
+    with WorkflowEngine(
+        {"demo_cpp_migration": cpp_agent},
+        db_path=":memory:",
+    ) as engine:
+        result = engine.run(spec, "只做 C++ 迁移", thread_id="single-direct")
+
+    assert result.status == "completed"
+    assert result.execution_mode == "direct"
+    assert cpp_agent.calls == 1
+    assert result.outputs["migrate_cpp"]["output"] == "cpp migration done"
+
+
 def test_parallel_fanout_and_join():
     spec = load_workflow(
         WORKFLOW_DIR / "parallel_quality_gate.yaml",

@@ -372,9 +372,10 @@ span.linenos.special { color: #e6edf3; background-color: #6e7681; padding-left: 
 </ul>
 </li>
 <li><a href="#8">8. 并行与汇聚</a></li>
-<li><a href="#9">9. 本地运行</a></li>
-<li><a href="#10">10. 测试</a></li>
-<li><a href="#11">11. 后续生产化建议</a></li>
+<li><a href="#9-demo">9. 最简演进 Demo：直连、串行、并行、循环</a></li>
+<li><a href="#10">10. 本地运行</a></li>
+<li><a href="#11">11. 测试</a></li>
+<li><a href="#12">12. 后续生产化建议</a></li>
 </ul>
 </div>
 
@@ -717,7 +718,64 @@ iterations.&lt;node_id&gt;
 <li><code>messages</code>：LangGraph <code>add_messages</code>。</li>
 </ul>
 <p>如果后续需要动态数量的并行分支，例如对 N 个代码仓库同时迁移，应扩展 Schema 支持 <code>map</code> 节点，并在编译器中生成 LangGraph <code>Send</code>，而不是在静态 YAML 中枚举大量边。</p>
-<h2 id="9">9. 本地运行</h2>
+<h2 id="9-demo">9. 最简演进 Demo：直连、串行、并行、循环</h2>
+<p><code>configs/agents/</code> 下提供一组不绑定业务工具的演示 Agent，只要求模型输出简短过程文本：</p>
+<ul>
+<li><code>demo_migration.yaml</code>、<code>demo_development.yaml</code>、<code>demo_tuning.yaml</code>；</li>
+<li><code>demo_scan.yaml</code>、<code>demo_cpp_migration.yaml</code>、<code>demo_sql_migration.yaml</code>、<code>demo_java_migration.yaml</code>；</li>
+<li><code>demo_perf_sampling.yaml</code>、<code>demo_source_modification.yaml</code>。</li>
+</ul>
+<p>对应四条工作流：</p>
+<table>
+<thead>
+<tr>
+<th>演进阶段</th>
+<th>Workflow</th>
+<th>执行形态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>单任务直连</td>
+<td><code>single_cpp_migration.yaml</code></td>
+<td>一个 Agent 节点、无边；引擎返回 <code>execution_mode=direct</code>，直接调用 Agent</td>
+</tr>
+<tr>
+<td>串行链路</td>
+<td><code>simple_migrate_develop_tune.yaml</code></td>
+<td>迁移 → 开发 → 调优，失败进入 END</td>
+</tr>
+<tr>
+<td>并行迁移</td>
+<td><code>parallel_multilang_migration.yaml</code></td>
+<td>扫描后 fan-out 到 C++/SQL/Java，三个分支共同汇入开发节点</td>
+</tr>
+<tr>
+<td>条件循环</td>
+<td><code>iterative_tuning_loop.yaml</code></td>
+<td>迁移 → 开发 → 采样 → 修改；修改次数小于 2 时回到采样，否则结束</td>
+</tr>
+</tbody>
+</table>
+<p>一键真实模型运行：</p>
+<div class="codehilite"><pre><span></span><code><span class="nb">set</span><span class="w"> </span>-a<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>.<span class="w"> </span>./.env<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">set</span><span class="w"> </span>+a
+.venv/bin/python<span class="w"> </span>scripts/run_simple_evolution_demos.py
+</code></pre></div>
+
+<p>最近一次使用 <code>deepseek-flash</code> 的运行结果为：</p>
+<div class="codehilite"><pre><span></span><code>single_cpp_migration             completed | direct
+simple_migrate_develop_tune      completed | dag
+parallel_multilang_migration     completed | dag
+iterative_tuning_loop            completed | dag
+</code></pre></div>
+
+<p>循环工作流的节点访问顺序为：</p>
+<div class="codehilite"><pre><span></span><code>migrate(1) -&gt; develop(1) -&gt; perf_sample(1) -&gt; source_modify(1)
+           -&gt; perf_sample(2) -&gt; source_modify(2) -&gt; END
+</code></pre></div>
+
+<p>单 Agent 直连的判定位于 <code>WorkflowEngine._is_direct_agent_workflow</code>：工作流只有一个 <code>agent</code> 节点且没有边时，不创建多节点 StateGraph，而是复用节点包装器执行重试、输出归一化和 <code>visits</code> 记录。若该节点可能触发敏感工具 <code>interrupt</code>，或调用方传入了审批回调，运行时仍走完整 LangGraph + Checkpointer 路径，以保证中断恢复语义。</p>
+<h2 id="10">10. 本地运行</h2>
 <div class="codehilite"><pre><span></span><code><span class="nb">cd</span><span class="w"> </span>agent-dag-demo
 
 uv<span class="w"> </span>venv<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.12
@@ -761,7 +819,7 @@ agent-dag<span class="w"> </span>validate<span class="w"> </span>configs/workflo
 <span class="w">  </span>-o<span class="w"> </span>configs/workflows/generated.yaml
 </code></pre></div>
 
-<h2 id="10">10. 测试</h2>
+<h2 id="11">11. 测试</h2>
 <p>测试使用 FakeAgent，不依赖真实模型 API：</p>
 <div class="codehilite"><pre><span></span><code>pytest<span class="w"> </span>-q
 </code></pre></div>
@@ -773,10 +831,11 @@ agent-dag<span class="w"> </span>validate<span class="w"> </span>configs/workflo
 <li>串行 DAG；</li>
 <li>并行 fan-out/fan-in；</li>
 <li>条件循环和 <code>max_visits</code>；</li>
+<li>单节点工作流的 direct 执行模式；</li>
 <li>interrupt 后使用同一 thread 恢复。</li>
 </ul>
 <p>敏感文件工具的中断/恢复也已通过独立 LangGraph 脚本验证。</p>
-<h2 id="11">11. 后续生产化建议</h2>
+<h2 id="12">12. 后续生产化建议</h2>
 <ol>
 <li>将 SQLite checkpointer 替换为 Postgres/Redis 等共享存储，支持多副本部署。</li>
 <li>审批中断事件接入企业审批系统，而不是只依赖 CLI 输入。</li>

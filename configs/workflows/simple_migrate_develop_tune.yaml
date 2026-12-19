@@ -1,0 +1,52 @@
+api_version: dag/v1
+name: simple_migrate_develop_tune
+description: 迁移 -> 开发 -> 调优的最简串行演示，不含人工审批和循环。
+entrypoint: migrate
+max_recursion: 30
+
+nodes:
+  - id: migrate
+    type: agent
+    agent_id: demo_migration
+    max_visits: 1
+    retry:
+      max_attempts: 1
+
+  - id: develop
+    type: agent
+    agent_id: demo_development
+    max_visits: 1
+    retry:
+      max_attempts: 1
+
+  - id: tune
+    type: agent
+    agent_id: demo_tuning
+    max_visits: 1
+    retry:
+      max_attempts: 1
+
+edges:
+  - source: migrate
+    target: develop
+    condition:
+      on_status: success
+
+  - source: migrate
+    target: END
+    condition:
+      on_status: failed
+
+  - source: develop
+    target: tune
+    condition:
+      on_status: success
+
+  - source: develop
+    target: END
+    condition:
+      on_status: failed
+
+  - source: tune
+    target: END
+    default: true

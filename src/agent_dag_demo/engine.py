@@ -12,7 +12,7 @@ from langgraph.types import Command
 from .compiler import DAGCompiler
 from .config import AgentSpec
 from .factory import create_business_agent
-from .schemas import WorkflowSpec
+from .schemas import AgentNodeSpec, WorkflowSpec
 from .state import initial_state
 
 ApprovalCallback = Callable[[dict[str, Any]], dict[str, Any] | bool]
@@ -27,11 +27,13 @@ class WorkflowRunResult:
     artifacts: dict[str, Any] = field(default_factory=dict)
     interrupts: list[dict[str, Any]] = field(default_factory=list)
     next_nodes: list[str] = field(default_factory=list)
+    execution_mode: str = "dag"
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "status": self.status,
             "thread_id": self.thread_id,
+            "execution_mode": self.execution_mode,
             "outputs": self.outputs,
             "artifacts": self.artifacts,
             "interrupts": self.interrupts,
@@ -88,7 +90,18 @@ class WorkflowEngine:
         approval_callback: ApprovalCallback | None = None,
         event_callback: EventCallback | None = None,
         max_resume_rounds: int = 20,
+        force_graph: bool = False,
     ) -> WorkflowRunResult:
+        is_single_agent = self._is_direct_agent_workflow(spec)
+
+        # 无人工审批回调的单 Agent 任务走直连快路径；需要 interrupt/resume 时仍使用完整图运行时。
+        if (
+            not force_graph
+            and approval_callback is None
+            and is_single_agent
+        ):
+            return self._run_direct_agent(spec, task, thread_id, event_callback)
+
         graph = self.compile(spec)
         config = {
             "configurable": {"thread_id": thread_id},
@@ -116,6 +129,9 @@ class WorkflowEngine:
                     outputs=values.get("outputs", {}),
                     artifacts=values.get("artifacts", {}),
                     next_nodes=[],
+                    execution_mode=(
+                        "single_node_graph" if is_single_agent else "dag"
+                    ),
                 )
 
             if not interrupts:
@@ -131,6 +147,52 @@ class WorkflowEngine:
 
         raise RuntimeError(
             f"超过最大审批恢复轮数 {max_resume_rounds}，可能存在未退出的审批循环。"
+        )
+
+    @staticmethod
+    def _is_direct_agent_workflow(spec: WorkflowSpec) -> bool:
+        return (
+            len(spec.nodes) == 1
+            and isinstance(spec.nodes[0], AgentNodeSpec)
+            and not spec.edges
+        )
+
+    def _run_direct_agent(
+        self,
+        spec: WorkflowSpec,
+        task: str,
+        thread_id: str,
+        event_callback: EventCallback | None,
+    ) -> WorkflowRunResult:
+        """单 Agent 任务不经过 StateGraph 调度，直接复用节点执行、重试和输出归一化逻辑。"""
+
+        node = spec.nodes[0]
+        assert isinstance(node, AgentNodeSpec)
+
+        state = initial_state(task, spec.name)
+        config = {"configurable": {"thread_id": thread_id}}
+
+        if event_callback is not None:
+            event_callback(
+                node.id,
+                {"status": "running", "execution_mode": "direct"},
+            )
+
+        update = self.compiler._make_agent_node(node, spec)(state, config)
+
+        if event_callback is not None:
+            event_callback(node.id, update)
+
+        node_output = update.get("outputs", {}).get(node.id, {})
+        status = "completed" if node_output.get("status") == "success" else "failed"
+
+        return WorkflowRunResult(
+            status=status,
+            thread_id=thread_id,
+            outputs=update.get("outputs", {}),
+            artifacts=update.get("artifacts", {}),
+            next_nodes=[],
+            execution_mode="direct",
         )
 
     def _stream(

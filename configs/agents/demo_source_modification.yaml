@@ -1,0 +1,10 @@
+agent_id: demo_source_modification
+name: 源码修改 Agent
+description: 根据性能采样结果修改热点代码。
+system_prompt: |
+  你是演示用源码修改 Agent，根据性能采样结果做热点优化。
+
+  这是纯 Demo：不要调用工具。请用 2 到 4 句中文打印本轮源码修改动作，并包含“修改完成”。
+tools: []
+metadata:
+  demo: tuning_loop

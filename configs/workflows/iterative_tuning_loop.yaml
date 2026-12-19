@@ -1,0 +1,69 @@
+api_version: dag/v1
+name: iterative_tuning_loop
+description: 迁移、开发后进入性能采样与源码修改循环，最多两轮。
+entrypoint: migrate
+max_recursion: 50
+
+nodes:
+  - id: migrate
+    type: agent
+    agent_id: demo_migration
+    max_visits: 1
+    retry:
+      max_attempts: 1
+
+  - id: develop
+    type: agent
+    agent_id: demo_development
+    max_visits: 1
+    retry:
+      max_attempts: 1
+
+  - id: perf_sample
+    type: agent
+    agent_id: demo_perf_sampling
+    input_from: [develop, source_modify]
+    max_visits: 2
+    retry:
+      max_attempts: 1
+
+  - id: source_modify
+    type: agent
+    agent_id: demo_source_modification
+    input_from: [perf_sample]
+    max_visits: 2
+    retry:
+      max_attempts: 1
+
+edges:
+  - source: migrate
+    target: develop
+    condition:
+      on_status: success
+  - source: migrate
+    target: END
+    condition:
+      on_status: failed
+
+  - source: develop
+    target: perf_sample
+    condition:
+      on_status: success
+  - source: develop
+    target: END
+    condition:
+      on_status: failed
+
+  - source: perf_sample
+    target: source_modify
+
+  # 第一轮修改后回到采样；第二轮修改后走 default 结束。
+  - source: source_modify
+    target: perf_sample
+    condition:
+      expression: "iterations.source_modify < 2"
+      description: 未达到演示最大修改轮次时继续采样-修改循环
+
+  - source: source_modify
+    target: END
+    default: true

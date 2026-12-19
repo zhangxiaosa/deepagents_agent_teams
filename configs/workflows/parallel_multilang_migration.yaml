@@ -1,0 +1,62 @@
+api_version: dag/v1
+name: parallel_multilang_migration
+description: 扫描代码仓后并行执行 C++、SQL、Java 迁移，最后汇聚到开发节点。
+entrypoint: scan
+max_recursion: 40
+
+nodes:
+  - id: scan
+    type: agent
+    agent_id: demo_scan
+    max_visits: 1
+    retry:
+      max_attempts: 1
+
+  - id: migrate_cpp
+    type: agent
+    agent_id: demo_cpp_migration
+    input_from: [scan]
+    max_visits: 1
+    retry:
+      max_attempts: 1
+
+  - id: migrate_sql
+    type: agent
+    agent_id: demo_sql_migration
+    input_from: [scan]
+    max_visits: 1
+    retry:
+      max_attempts: 1
+
+  - id: migrate_java
+    type: agent
+    agent_id: demo_java_migration
+    input_from: [scan]
+    max_visits: 1
+    retry:
+      max_attempts: 1
+
+  - id: develop
+    type: agent
+    agent_id: demo_development
+    input_from: [migrate_cpp, migrate_sql, migrate_java]
+    max_visits: 1
+    retry:
+      max_attempts: 1
+
+edges:
+  # scan 后的三条无条件边形成并行 fan-out。
+  - source: scan
+    target: migrate_cpp
+  - source: scan
+    target: migrate_sql
+  - source: scan
+    target: migrate_java
+
+  # 三个迁移分支共同汇入 develop。
+  - source: migrate_cpp
+    target: develop
+  - source: migrate_sql
+    target: develop
+  - source: migrate_java
+    target: develop

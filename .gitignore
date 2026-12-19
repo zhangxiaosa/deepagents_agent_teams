@@ -17,11 +17,9 @@ venv/
 .coverage
 htmlcov/
 
-# Local configuration and secrets
+# Local configuration, secrets and runtime outputs
 .env
-data/*.db
-data/*.db-shm
-data/*.db-wal
+data/
 
 # IDE / OS
 .idea/
