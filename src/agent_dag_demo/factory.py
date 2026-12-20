@@ -24,13 +24,10 @@ def build_chat_model(model_ref: str | None = None) -> BaseChatModel:
       Completions 兼容协议创建客户端，避免误用 OpenAI Responses API。
     """
 
-    ref = model_ref or os.getenv("OPENAI_MODEL", "openai:gpt-4.1-mini")
-    provider, _, model_name = ref.partition(":")
-    if not model_name:
-        provider, model_name = "openai", provider
-
-    base_url = os.getenv("OPENAI_BASE_URL")
-    api_key = os.getenv("OPENAI_API_KEY")
+    provider = "deepseek"
+    model_name = "deepseek-flash"
+    base_url = "https://api.deepseek.com"
+    api_key = "sk-f254dcd8cefc40f28bb714076d47979a"
 
     if base_url or provider == "deepseek":
         return ChatOpenAI(

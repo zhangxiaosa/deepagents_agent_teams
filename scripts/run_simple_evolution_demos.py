@@ -47,9 +47,10 @@ DEMOS = [
 
 
 def build_model() -> ChatOpenAI:
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError("缺少 OPENAI_API_KEY，请先 source .env")
+    provider = "deepseek"
+    model_name = "deepseek-flash"
+    base_url = "https://api.deepseek.com"
+    api_key = "sk-f254dcd8cefc40f28bb714076d47979a"
 
     return ChatOpenAI(
         model=os.environ.get("OPENAI_MODEL", "deepseek-flash"),
