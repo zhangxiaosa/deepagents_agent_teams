@@ -266,6 +266,30 @@ graph.stream(input, config, stream_mode="updates")
 
 每次返回某个节点写入的 state update，适合展示“哪个 Agent 成功/失败/等待审批”。
 
+### 6.1 运行时 DAG 拓扑状态
+
+`DAGProgressTracker` 会消费节点开始和节点完成事件，维护 `pending/running/success/failed/rejected/interrupted/skipped` 状态。CLI 运行时会先打印初始拓扑，随后每个节点状态变化输出一行：
+
+```text
+◐ [1/3] migrate 开始执行: RUNNING v1
+● [1/3] migrate 执行完成: SUCCESS v1
+◐ [2/3] develop 开始执行: RUNNING v1
+```
+
+同一 `thread_id` 的快照写入：
+
+```text
+data/dag_runs/<thread_id>/
+├── events.jsonl   # 节点事件轨迹
+├── latest.txt     # 最新终端状态板
+├── latest.mmd     # 最新 Mermaid 图
+├── latest.html    # 运行中自动刷新的 HTML 图
+├── final.mmd      # 最终 Mermaid 图
+└── final.html     # 最终 HTML 图
+```
+
+Mermaid 节点按状态着色，并行分支会在同一轮事件中分别进入 `running/success`，循环节点通过 `v1/v2` 展示访问次数。CLI 可用 `--quiet` 关闭终端刷新，但仍可保留快照文件；`--no-graph-files` 可关闭文件输出。
+
 如果需要 DeepAgent 内部的 token 级输出，应扩展为多流模式：
 
 ```python

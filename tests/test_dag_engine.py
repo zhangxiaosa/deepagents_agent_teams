@@ -9,6 +9,7 @@ from agent_dag_demo.compiler import DAGCompiler
 from agent_dag_demo.config import load_agent_catalog, load_workflow
 from agent_dag_demo.engine import WorkflowEngine
 from agent_dag_demo.schemas import WorkflowSpec
+from agent_dag_demo.visualization import DAGProgressTracker, _safe_label
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT_DIR = ROOT / "configs" / "agents"
@@ -130,6 +131,40 @@ def test_parallel_fanout_and_join():
     assert result.outputs["static_check"]["output"] == "check done"
     assert result.outputs["generate_tests"]["output"] == "tests done"
     assert result.outputs["quality_approval"]["approved"] is True
+
+
+def test_progress_tracker_records_parallel_nodes(tmp_path):
+    spec = load_workflow(
+        WORKFLOW_DIR / "parallel_multilang_migration.yaml",
+        load_agent_catalog(AGENT_DIR),
+    )
+    agents = {
+        "demo_scan": FakeAgent("scan done"),
+        "demo_cpp_migration": FakeAgent("cpp done"),
+        "demo_sql_migration": FakeAgent("sql done"),
+        "demo_java_migration": FakeAgent("java done"),
+        "demo_development": FakeAgent("develop done"),
+    }
+    tracker = DAGProgressTracker(spec, output_dir=tmp_path, echo=False)
+
+    with WorkflowEngine(agents, db_path=":memory:") as engine:
+        result = engine.run(
+            spec,
+            "并行迁移",
+            thread_id="parallel-progress",
+            event_callback=tracker,
+        )
+    tracker.finish(result)
+
+    assert result.status == "completed"
+    assert tracker.statuses["migrate_cpp"] == "success"
+    assert tracker.statuses["migrate_sql"] == "success"
+    assert tracker.statuses["migrate_java"] == "success"
+    assert (tmp_path / "final.mmd").exists()
+    assert (tmp_path / "final.html").exists()
+    mmd = (tmp_path / "final.mmd").read_text(encoding="utf-8")
+    assert "migrate_cpp" in mmd
+    assert _safe_label("iterations.x < 2") == "iterations.x &lt; 2"
 
 
 def test_loop_respects_max_visits_and_condition():

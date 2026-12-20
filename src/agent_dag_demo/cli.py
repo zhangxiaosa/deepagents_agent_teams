@@ -16,6 +16,7 @@ from .config import load_agent_catalog, load_workflow
 from .engine import WorkflowEngine, build_agent_resolver
 from .planner import plan_workflow
 from .schemas import WorkflowSpec
+from .visualization import DAGProgressTracker
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_AGENT_DIR = PROJECT_ROOT / "configs" / "agents"
@@ -103,22 +104,18 @@ def _approval_callback(payload: dict[str, Any], auto_approve: bool):
     return {"approved": False, "comment": answer or "用户拒绝"}
 
 
-def _event_callback(node_id: str, update: dict[str, Any]) -> None:
-    outputs = update.get("outputs") if isinstance(update, dict) else None
-    if isinstance(outputs, dict):
-        for output_node, item in outputs.items():
-            status = item.get("status", "unknown") if isinstance(item, dict) else "unknown"
-            print(f"[node:{output_node}] status={status}")
-            if status == "failed" and isinstance(item, dict):
-                print(f"  error: {item.get('error', '')}")
-    else:
-        print(f"[node:{node_id}] update keys={list(update.keys())}")
-
-
 def cmd_run(args: argparse.Namespace) -> int:
     catalog = load_agent_catalog(args.agent_dir)
     spec = load_workflow(args.workflow, catalog)
     thread_id = args.thread_id or f"{spec.name}-{uuid.uuid4().hex[:8]}"
+
+    graph_dir = Path(args.graph_dir) / thread_id
+    tracker = DAGProgressTracker(
+        spec,
+        output_dir=graph_dir,
+        echo=not args.quiet,
+        write_files=not args.no_graph_files,
+    )
 
     resolver = build_agent_resolver(catalog)
     with WorkflowEngine(resolver, db_path=args.db) as engine:
@@ -129,8 +126,15 @@ def cmd_run(args: argparse.Namespace) -> int:
             approval_callback=lambda payload: _approval_callback(
                 payload, args.auto_approve
             ),
-            event_callback=None if args.quiet else _event_callback,
+            event_callback=tracker,
         )
+
+    tracker.finish(result)
+    if not args.no_graph_files:
+        print(f"\nDAG 状态图目录：{graph_dir}")
+        print(f"  - 终端状态：{graph_dir / 'latest.txt'}")
+        print(f"  - Mermaid：{graph_dir / 'final.mmd'}")
+        print(f"  - HTML：{graph_dir / 'final.html'}")
 
     print("\n运行结果：")
     print_json(result.to_dict())
@@ -173,6 +177,16 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--db", default=str(DEFAULT_DB))
     run.add_argument("--auto-approve", action="store_true")
     run.add_argument("--quiet", action="store_true")
+    run.add_argument(
+        "--graph-dir",
+        default=str(PROJECT_ROOT / "data" / "dag_runs"),
+        help="DAG 状态快照输出根目录，按 thread_id 建子目录",
+    )
+    run.add_argument(
+        "--no-graph-files",
+        action="store_true",
+        help="只在终端打印状态，不写 Mermaid/HTML 快照文件",
+    )
     run.set_defaults(func=cmd_run)
 
     return parser

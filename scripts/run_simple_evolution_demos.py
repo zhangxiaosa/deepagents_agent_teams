@@ -16,6 +16,7 @@ from langchain_openai import ChatOpenAI
 
 from agent_dag_demo.config import load_agent_catalog, load_workflow
 from agent_dag_demo.engine import WorkflowEngine, build_agent_resolver
+from agent_dag_demo.visualization import DAGProgressTracker
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT_DIR = ROOT / "configs" / "agents"
@@ -73,13 +74,8 @@ def main() -> int:
         print(f"TASK: {task}")
         print(f"{'=' * 80}", flush=True)
 
-        def on_event(node_id: str, update: dict) -> None:
-            outputs = update.get("outputs", {}) if isinstance(update, dict) else {}
-            node_output = outputs.get(node_id, {}) if isinstance(outputs, dict) else {}
-            status = node_output.get("status") or update.get("status") or "update"
-            visit = node_output.get("visits")
-            suffix = f" (visit={visit})" if visit else ""
-            print(f"  -> {node_id}: {status}{suffix}", flush=True)
+        graph_dir = ROOT / "data" / "dag_runs" / thread_id
+        tracker = DAGProgressTracker(spec, output_dir=graph_dir, echo=True)
 
         resolver = build_agent_resolver(catalog, model=model)
         with WorkflowEngine(resolver, db_path=":memory:") as engine:
@@ -87,9 +83,11 @@ def main() -> int:
                 spec,
                 task,
                 thread_id=thread_id,
-                event_callback=on_event,
+                event_callback=tracker,
             )
+        tracker.finish(result)
 
+        print(f"\nDAG HTML: {graph_dir / 'final.html'}")
         item = result.to_dict()
         results.append({"workflow": spec.name, **item})
 

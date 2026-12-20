@@ -47,6 +47,16 @@ class NodeExecutionError(RuntimeError):
 class DAGCompiler:
     def __init__(self, agent_resolver: AgentResolver):
         self.agent_resolver = agent_resolver
+        # 由 WorkflowEngine 按次注入；用于推送 node_started 等流更新之前的状态。
+        self.event_callback: Callable[[str, dict[str, Any]], None] | None = None
+
+    def emit_event(self, node_id: str, payload: dict[str, Any]) -> None:
+        if self.event_callback is None:
+            return
+        try:
+            self.event_callback(node_id, payload)
+        except Exception:  # noqa: BLE001 - 可视化副作用不能中断 DAG 执行
+            pass
 
     def resolve_agent(self, agent_id: str) -> Any:
         if callable(self.agent_resolver) and not isinstance(self.agent_resolver, Mapping):
@@ -185,6 +195,10 @@ class DAGCompiler:
                     ),
                 )
 
+            self.emit_event(
+                node.id,
+                {"event": "node_started", "status": "running", "visits": visits},
+            )
             prompt = self._build_prompt(node, state, predecessors)
             agent = self.resolve_agent(node.agent_id)
             last_error: Exception | None = None
@@ -337,6 +351,10 @@ class DAGCompiler:
             state: WorkflowState,
             config: RunnableConfig,
         ) -> dict[str, Any]:
+            self.emit_event(
+                node.id,
+                {"event": "node_started", "status": "running"},
+            )
             payload = {
                 "type": "workflow_approval",
                 "node_id": node.id,

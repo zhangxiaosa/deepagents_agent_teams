@@ -93,6 +93,7 @@ class WorkflowEngine:
         force_graph: bool = False,
     ) -> WorkflowRunResult:
         is_single_agent = self._is_direct_agent_workflow(spec)
+        self.compiler.event_callback = event_callback
 
         # 无人工审批回调的单 Agent 任务走直连快路径；需要 interrupt/resume 时仍使用完整图运行时。
         if (
@@ -171,12 +172,6 @@ class WorkflowEngine:
 
         state = initial_state(task, spec.name)
         config = {"configurable": {"thread_id": thread_id}}
-
-        if event_callback is not None:
-            event_callback(
-                node.id,
-                {"status": "running", "execution_mode": "direct"},
-            )
 
         update = self.compiler._make_agent_node(node, spec)(state, config)
 
