@@ -205,16 +205,17 @@ iterations.<node_id>
 - 不能假设敏感操作会自动批准；
 - 最终必须调用 `submit_workflow`，而不是只在聊天文本里输出 JSON。
 
-它有四个编排工具：
+Agent 数量固定且规模较小时，不再提供 `list_business_agents`、`get_business_agent` 等检索工具。启动时直接把 YAML 目录中的 `agent_id`、名称、职责、工具和元数据，连同完整 JSON Schema 一起渲染进主 Agent 系统提示词。
+
+主 Agent 只保留一个提交工具：
 
 | 工具 | 作用 |
 |---|---|
-| `list_business_agents` | 列出所有 YAML 业务 Agent、职责和工具 |
-| `get_business_agent` | 查看单个 Agent 的完整提示词、工具和审批路径 |
-| `validate_workflow` | 只校验 DAG，不提交，供模型自我修复 |
-| `submit_workflow` | 提交最终 WorkflowSpec；校验失败时把错误返回给模型继续修改 |
+| `submit_workflow` | 提交最终 WorkflowSpec；内部完成 Pydantic 校验和 Agent 引用校验，失败时把错误返回给模型继续修正 |
 
 `submit_workflow` 的入参是完整 WorkflowSpec 对象。校验错误不会以异常中断主 Agent，而是作为工具结果返回，使主 Agent 能根据 Pydantic 错误自动修正。
+
+如果未来 Agent 数量很多、不同租户可见 Agent 不同，或系统提示词过长，再恢复目录检索工具或改为 RAG/权限过滤后的动态工具；当前 Demo 使用全量上下文更直接，也减少一次模型工具调用往返。
 
 主 Agent 还通过 `FilesystemPermission(mode="deny")` 显式拒绝内置文件读写，避免规划 Agent 误操作业务仓库。
 

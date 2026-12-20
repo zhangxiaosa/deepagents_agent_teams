@@ -1,9 +1,9 @@
 """主规划 Agent：选择业务 Agent 并生成受校验的 WorkflowSpec。
 
 主 Agent 不直接执行业务工作流，只负责：
-1. 查看可用业务 Agent；
-2. 必要时反复校验 DAG；
-3. 通过 submit_workflow 工具提交符合 Schema 的工作流定义。
+1. 根据系统提示词中全量注入的 Agent 目录选择节点；
+2. 生成符合 WorkflowSpec Schema 的编排定义；
+3. 通过 submit_workflow 工具提交，或在最终消息中直接输出可解析的工作流 JSON。
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ PLANNER_SYSTEM_PROMPT = """你是研发效能平台的工作流编排架构师�
 并生成一个可被 LangGraph 引擎执行的 DAG 工作流。
 
 必须遵守：
-1. 所有 agent_id 必须来自 list_business_agents 返回的目录，禁止编造。
+1. 所有 agent_id 必须来自系统提示词中的“已注册业务 Agent”目录，禁止编造。
 2. 工作流必须有且仅有一个 entrypoint；节点 id 使用小写字母、数字和下划线。
 3. 串行使用普通边；并行使用同一 source 的多条无条件边；循环必须配置明确退出条件和 max_visits。
 4. 条件表达式只能访问 task、artifacts、outputs、iterations，禁止函数调用。
@@ -75,42 +75,17 @@ def create_planner_agent(
 ) -> tuple[Any, WorkflowDraft]:
     draft = WorkflowDraft()
 
-    def catalog_brief() -> list[dict[str, str]]:
+    def catalog_brief() -> list[dict[str, Any]]:
         return [
             {
                 "agent_id": spec.agent_id,
                 "name": spec.name,
                 "description": spec.description,
-                "tools": ", ".join(spec.tools),
+                "tools": spec.tools,
+                "metadata": spec.metadata,
             }
             for spec in catalog.values()
         ]
-
-    @tool
-    def list_business_agents() -> str:
-        """列出当前 YAML 配置中所有可用于编排的业务 Agent。"""
-
-        return json.dumps(catalog_brief(), ensure_ascii=False, indent=2)
-
-    @tool
-    def get_business_agent(agent_id: str) -> str:
-        """查看指定业务 Agent 的职责、系统提示词和工具列表。"""
-
-        spec = catalog.get(agent_id)
-        if spec is None:
-            return f"未找到 agent_id={agent_id}，可用值: {sorted(catalog)}"
-        return json.dumps(
-            {
-                "agent_id": spec.agent_id,
-                "name": spec.name,
-                "description": spec.description,
-                "system_prompt": spec.system_prompt,
-                "tools": spec.tools,
-                "interrupt_paths": spec.interrupt_paths,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
 
     def parse_and_validate(workflow: Any) -> tuple[WorkflowSpec | None, list[str]]:
         try:
@@ -120,16 +95,6 @@ def create_planner_agent(
             return spec, []
         except Exception as exc:  # noqa: BLE001 - 校验错误需要返回给模型自我修复
             return None, [str(exc)]
-
-    @tool
-    def validate_workflow(workflow: dict[str, Any]) -> str:
-        """只校验 DAG 定义但不提交；入参为完整 WorkflowSpec 对象。"""
-
-        spec, errors = parse_and_validate(workflow)
-        if errors:
-            return "INVALID\n" + "\n".join(errors)
-        assert spec is not None
-        return f"VALID: workflow={spec.name}, nodes={len(spec.nodes)}, edges={len(spec.edges)}"
 
     @tool
     def submit_workflow(workflow: dict[str, Any]) -> str:
@@ -162,7 +127,8 @@ def create_planner_agent(
         + schema_text
     )
 
-    # 规划 Agent 只使用上述编排工具；显式拒绝内置文件读写，避免误操作业务仓库。
+    # Agent 目录和 JSON Schema 已全量进入系统提示词，这里只保留最终提交/校验入口。
+    # 显式拒绝内置文件读写，避免规划 Agent 误操作业务仓库。
     deny_all_fs = FilesystemPermission(
         operations=["read", "write"],
         paths=["/"],
@@ -171,12 +137,7 @@ def create_planner_agent(
 
     agent = create_deep_agent(
         model=model or build_chat_model(),
-        tools=[
-            list_business_agents,
-            get_business_agent,
-            validate_workflow,
-            submit_workflow,
-        ],
+        tools=[submit_workflow],
         system_prompt=system_prompt,
         permissions=[deny_all_fs],
         name="workflow_planner",
