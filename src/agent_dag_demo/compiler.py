@@ -124,6 +124,10 @@ class DAGCompiler:
                         targets.append(edge_targets)
                 return targets if len(targets) > 1 else targets[0]
 
+            actual_status = (
+                outputs.get(source, {}) if isinstance(outputs, dict) else {}
+            ).get("status")
+
             for edge in edges:
                 condition = edge.condition
 
@@ -134,15 +138,17 @@ class DAGCompiler:
 
                 matched = False
                 if condition.on_status is not None:
-                    actual_status = (
-                        outputs.get(source, {}) if isinstance(outputs, dict) else {}
-                    ).get("status")
                     matched = actual_status == condition.on_status
                 elif condition.expression is not None:
                     matched = bool(evaluate_expression(condition.expression, context))
 
                 if matched:
                     return self._edge_targets(edge)
+
+            # 节点成功但只显式配置了失败分支时，未命中任何路由即视为到达终态。
+            # 失败/拒绝状态仍要求显式分支或 default，避免异常被静默吞掉。
+            if actual_status == "success":
+                return END
 
             raise WorkflowCompilationError(
                 f"节点 {source!r} 的所有路由条件均未命中，且没有 default 边；"

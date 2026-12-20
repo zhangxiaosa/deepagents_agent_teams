@@ -53,6 +53,50 @@ def test_unconditional_cycle_is_rejected():
         WorkflowSpec.model_validate(raw)
 
 
+def test_successful_node_with_only_failure_route_can_terminate():
+    raw = {
+        "name": "implicit_success_end",
+        "entrypoint": "migrate_cpp",
+        "nodes": [
+            {"id": "migrate_cpp", "agent_id": "demo_cpp_migration"},
+            {"id": "optimize_cpp", "agent_id": "demo_cpp_optimization"},
+        ],
+        "edges": [
+            {
+                "source": "migrate_cpp",
+                "target": "optimize_cpp",
+                "condition": {"on_status": "success"},
+            },
+            {
+                "source": "migrate_cpp",
+                "target": "END",
+                "condition": {"on_status": "failed"},
+            },
+            {
+                "source": "optimize_cpp",
+                "target": "END",
+                "condition": {"on_status": "failed"},
+            },
+        ],
+    }
+    spec = WorkflowSpec.model_validate(raw)
+    agents = {
+        "demo_cpp_migration": FakeAgent("migration done"),
+        "demo_cpp_optimization": FakeAgent("optimization done"),
+    }
+
+    with WorkflowEngine(agents, db_path=":memory:") as engine:
+        result = engine.run(
+            spec,
+            "迁移并优化 C++ 项目",
+            thread_id="implicit-success-end",
+        )
+
+    assert result.status == "completed"
+    assert set(result.outputs) == {"migrate_cpp", "optimize_cpp"}
+    assert result.outputs["optimize_cpp"]["status"] == "success"
+
+
 def test_serial_workflow_runs_and_records_outputs():
     spec = load_workflow(
         WORKFLOW_DIR / "migration_optimization_tuning.yaml",

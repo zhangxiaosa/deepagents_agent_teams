@@ -357,7 +357,10 @@ span.linenos.special { color: #e6edf3; background-color: #6e7681; padding-left: 
 <li><a href="#33">3.3 校验分层</a></li>
 </ul>
 </li>
-<li><a href="#4-agent">4. 主 Agent 的提示词与工具</a></li>
+<li><a href="#4-agent">4. 主 Agent 的提示词与工具</a><ul>
+<li><a href="#41">4.1 指定文件夹端到端运行与报告</a></li>
+</ul>
+</li>
 <li><a href="#5-langgraph-dag">5. 谁创建和运行 LangGraph DAG</a><ul>
 <li><a href="#51-dagcompiler">5.1 DAGCompiler</a></li>
 <li><a href="#52-workflowengine">5.2 WorkflowEngine</a></li>
@@ -621,6 +624,25 @@ java_user_service/    # Maven pom.xml、.java
 <p>当前版本不做自然语言意图分类和 Skill RAG 匹配。后续 Agent/Skill 数量增大后，可在代码仓画像和用户需求之上增加语义检索层；现阶段全量 Agent 目录已注入系统提示词，减少不必要的检索工具。</p>
 <p><code>submit_workflow</code> 的入参是完整 WorkflowSpec 对象。校验错误不会以异常中断主 Agent，而是作为工具结果返回，使主 Agent 能根据 Pydantic 错误自动修正。</p>
 <p>主 Agent 还通过 <code>FilesystemPermission(mode="deny")</code> 显式拒绝内置文件读写，避免规划 Agent 误操作业务仓库。</p>
+<h3 id="41">4.1 指定文件夹端到端运行与报告</h3>
+<p>需要复现“进入某个代码仓文件夹 → 扫描 → Planner 提交 DAG → 引擎执行 → 输出完整记录”时，可运行：</p>
+<div class="codehilite"><pre><span></span><code><span class="nb">set</span><span class="w"> </span>-a<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>.<span class="w"> </span>./.env<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">set</span><span class="w"> </span>+a
+.venv/bin/python<span class="w"> </span>scripts/run_folder_agent_demo.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>demo_workspace/sample_repos/cpp_order_service
+</code></pre></div>
+
+<p>产物写入 <code>data/folder_runs/&lt;文件夹名&gt;-&lt;时间戳&gt;/</code>：</p>
+<ul>
+<li><code>scan.json</code>：代码仓扫描画像；</li>
+<li><code>planner_messages.json</code>：主 Agent、工具调用和工具返回的完整消息；</li>
+<li><code>planned_workflow.yaml/json</code>：Planner 提交并通过校验的工作流；</li>
+<li><code>events.json</code>、<code>dag/events.jsonl</code>：节点开始、完成和状态迁移事件；</li>
+<li><code>result.json</code>：最终节点输出、尝试次数、访问次数和中断信息；</li>
+<li><code>report.md/html</code>：汇总报告，内嵌最终 Mermaid 拓扑；</li>
+<li><code>complete_record.json</code>：上述关键数据的单文件汇总；</li>
+<li><code>dag/final.html</code>：可独立打开的动态拓扑页面。</li>
+</ul>
+<p>若成功节点只配置了失败分支而未显式配置成功边，路由器将其视为成功终态并转到 <code>END</code>；失败或拒绝状态仍要求显式失败分支或 <code>default</code>，避免异常被静默吞掉。</p>
 <h2 id="5-langgraph-dag">5. 谁创建和运行 LangGraph DAG</h2>
 <h3 id="51-dagcompiler">5.1 DAGCompiler</h3>
 <p><code>DAGCompiler.compile(spec, checkpointer)</code> 负责：</p>

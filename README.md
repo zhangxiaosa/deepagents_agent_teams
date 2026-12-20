@@ -245,6 +245,29 @@ java_user_service/    # Maven pom.xml、.java
 
 主 Agent 还通过 `FilesystemPermission(mode="deny")` 显式拒绝内置文件读写，避免规划 Agent 误操作业务仓库。
 
+### 4.1 指定文件夹端到端运行与报告
+
+需要复现“进入某个代码仓文件夹 → 扫描 → Planner 提交 DAG → 引擎执行 → 输出完整记录”时，可运行：
+
+```bash
+set -a && . ./.env && set +a
+.venv/bin/python scripts/run_folder_agent_demo.py \
+  demo_workspace/sample_repos/cpp_order_service
+```
+
+产物写入 `data/folder_runs/<文件夹名>-<时间戳>/`：
+
+- `scan.json`：代码仓扫描画像；
+- `planner_messages.json`：主 Agent、工具调用和工具返回的完整消息；
+- `planned_workflow.yaml/json`：Planner 提交并通过校验的工作流；
+- `events.json`、`dag/events.jsonl`：节点开始、完成和状态迁移事件；
+- `result.json`：最终节点输出、尝试次数、访问次数和中断信息；
+- `report.md/html`：汇总报告，内嵌最终 Mermaid 拓扑；
+- `complete_record.json`：上述关键数据的单文件汇总；
+- `dag/final.html`：可独立打开的动态拓扑页面。
+
+若成功节点只配置了失败分支而未显式配置成功边，路由器将其视为成功终态并转到 `END`；失败或拒绝状态仍要求显式失败分支或 `default`，避免异常被静默吞掉。
+
 ## 5. 谁创建和运行 LangGraph DAG
 
 ### 5.1 DAGCompiler
