@@ -207,15 +207,33 @@ iterations.<node_id>
 
 Agent 数量固定且规模较小时，不再提供 `list_business_agents`、`get_business_agent` 等检索工具。启动时直接把 YAML 目录中的 `agent_id`、名称、职责、工具和元数据，连同完整 JSON Schema 一起渲染进主 Agent 系统提示词。
 
-主 Agent 只保留一个提交工具：
+主 Agent 保留两个工具：
 
 | 工具 | 作用 |
 |---|---|
+| `scan_code_repository` | 扫描用户指定项目目录的后缀、语言计数、构建文件和顶层模块，返回 C++/SQL/Java 等技术栈证据及候选 Agent |
 | `submit_workflow` | 提交最终 WorkflowSpec；内部完成 Pydantic 校验和 Agent 引用校验，失败时把错误返回给模型继续修正 |
 
-`submit_workflow` 的入参是完整 WorkflowSpec 对象。校验错误不会以异常中断主 Agent，而是作为工具结果返回，使主 Agent 能根据 Pydantic 错误自动修正。
+`scan_code_repository` 只读取文件名、目录名和构建标记，不读取源码正文，因此不会在识别阶段触发敏感文件审批。扫描结果是仓库事实；如果用户明确说“只迁移 C++”，主 Agent 仍应结合对话需求从候选结果中选择单 Agent 或子集，而不是机械执行全部检测域。
 
-如果未来 Agent 数量很多、不同租户可见 Agent 不同，或系统提示词过长，再恢复目录检索工具或改为 RAG/权限过滤后的动态工具；当前 Demo 使用全量上下文更直接，也减少一次模型工具调用往返。
+CLI 也可以脱离模型直接扫描：
+
+```bash
+agent-dag scan demo_workspace/sample_repos
+agent-dag scan demo_workspace/sample_repos/cpp_order_service
+```
+
+示例仓库位于 `demo_workspace/sample_repos/`，分别包含：
+
+```text
+cpp_order_service/    # CMake、.cpp、.h
+sql_order_db/         # .sql DDL 与存储过程示例
+java_user_service/    # Maven pom.xml、.java
+```
+
+当前版本不做自然语言意图分类和 Skill RAG 匹配。后续 Agent/Skill 数量增大后，可在代码仓画像和用户需求之上增加语义检索层；现阶段全量 Agent 目录已注入系统提示词，减少不必要的检索工具。
+
+`submit_workflow` 的入参是完整 WorkflowSpec 对象。校验错误不会以异常中断主 Agent，而是作为工具结果返回，使主 Agent 能根据 Pydantic 错误自动修正。
 
 主 Agent 还通过 `FilesystemPermission(mode="deny")` 显式拒绝内置文件读写，避免规划 Agent 误操作业务仓库。
 
@@ -445,6 +463,12 @@ cp .env.example .env
 
 ```bash
 agent-dag agents
+```
+
+扫描示例多语言仓库：
+
+```bash
+agent-dag scan demo_workspace/sample_repos
 ```
 
 校验工作流：

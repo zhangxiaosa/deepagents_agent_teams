@@ -18,6 +18,7 @@ from langchain_core.tools import tool
 
 from .config import AgentSpec
 from .factory import build_chat_model, extract_message_text
+from .code_scan import analyze_code_repository
 from .schemas import WorkflowSpec, validate_agent_references
 
 PLANNER_SYSTEM_PROMPT = """你是研发效能平台的工作流编排架构师。
@@ -26,7 +27,7 @@ PLANNER_SYSTEM_PROMPT = """你是研发效能平台的工作流编排架构师�
 并生成一个可被 LangGraph 引擎执行的 DAG 工作流。
 
 必须遵守：
-1. 所有 agent_id 必须来自系统提示词中的“已注册业务 Agent”目录，禁止编造。
+1. 所有 agent_id 必须来自系统提示词中的“已注册业务 Agent”目录，禁止编造。若用户提供项目路径或代码仓目录，可先调用 `scan_code_repository` 获取语言、构建标记和候选 Agent；扫描结果只作为事实依据，最终执行范围仍需结合用户明确要求决定。
 2. 工作流必须有且仅有一个 entrypoint；节点 id 使用小写字母、数字和下划线。
 3. 串行使用普通边；并行使用同一 source 的多条无条件边；循环必须配置明确退出条件和 max_visits。
 4. 条件表达式只能访问 task、artifacts、outputs、iterations，禁止函数调用。
@@ -97,6 +98,20 @@ def create_planner_agent(
             return None, [str(exc)]
 
     @tool
+    def scan_code_repository(project_path: str = ".") -> str:
+        """扫描代码仓的文件后缀、语言计数和构建标记，定位候选迁移 Agent。
+
+        project_path 是待扫描的项目目录，默认当前工作目录。工具只读取文件名、目录名和
+        构建标记，不读取源码正文，也不根据用户对话做复杂意图判断。
+        """
+
+        profile = analyze_code_repository(
+            project_path=project_path,
+            available_agent_ids=set(catalog),
+        )
+        return json.dumps(profile, ensure_ascii=False, indent=2)
+
+    @tool
     def submit_workflow(workflow: dict[str, Any]) -> str:
         """提交最终工作流。入参必须是符合 WorkflowSpec Schema 的完整对象。"""
 
@@ -127,8 +142,8 @@ def create_planner_agent(
         + schema_text
     )
 
-    # Agent 目录和 JSON Schema 已全量进入系统提示词，这里只保留最终提交/校验入口。
-    # 显式拒绝内置文件读写，避免规划 Agent 误操作业务仓库。
+    # Agent 目录和 JSON Schema 已全量进入系统提示词；代码仓扫描通过确定性工具完成。
+    # 显式拒绝框架内置文件读写，避免规划 Agent 直接读取业务源码或敏感文件。
     deny_all_fs = FilesystemPermission(
         operations=["read", "write"],
         paths=["/"],
@@ -137,7 +152,7 @@ def create_planner_agent(
 
     agent = create_deep_agent(
         model=model or build_chat_model(),
-        tools=[submit_workflow],
+        tools=[scan_code_repository, submit_workflow],
         system_prompt=system_prompt,
         permissions=[deny_all_fs],
         name="workflow_planner",

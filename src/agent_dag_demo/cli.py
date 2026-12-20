@@ -14,6 +14,7 @@ import yaml
 
 from .config import load_agent_catalog, load_workflow
 from .engine import WorkflowEngine, build_agent_resolver
+from .code_scan import analyze_code_repository
 from .planner import plan_workflow
 from .schemas import WorkflowSpec
 from .visualization import DAGProgressTracker
@@ -52,6 +53,16 @@ def cmd_agents(args: argparse.Namespace) -> int:
     ]
     print_json(rows)
     return 0
+
+
+def cmd_scan(args: argparse.Namespace) -> int:
+    catalog = load_agent_catalog(args.agent_dir)
+    profile = analyze_code_repository(
+        project_path=args.path,
+        available_agent_ids=set(catalog),
+    )
+    print_json(profile)
+    return 0 if profile.get("detected_domains") else 2
 
 
 def cmd_schema(_args: argparse.Namespace) -> int:
@@ -157,6 +168,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("agents", help="列出业务 Agent").set_defaults(func=cmd_agents)
+
+    scan = sub.add_parser("scan", help="扫描代码仓技术栈并定位候选迁移 Agent")
+    scan.add_argument("path", nargs="?", default=".", help="项目目录，默认当前目录")
+    scan.set_defaults(func=cmd_scan)
+
     sub.add_parser("schema", help="打印 WorkflowSpec JSON Schema").set_defaults(
         func=cmd_schema
     )
