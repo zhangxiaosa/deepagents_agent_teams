@@ -1,0 +1,36 @@
+api_version: dag/v1
+name: cpp_migrate_optimize
+description: 扫描识别为 C++ 后，先迁移再进行 C++ 源码优化的串行处理链。
+entrypoint: migrate_cpp
+max_recursion: 30
+
+nodes:
+  - id: migrate_cpp
+    type: agent
+    agent_id: demo_cpp_migration
+    max_visits: 1
+    retry:
+      max_attempts: 1
+
+  - id: optimize_cpp
+    type: agent
+    agent_id: demo_cpp_optimization
+    input_from: [migrate_cpp]
+    max_visits: 1
+    retry:
+      max_attempts: 1
+
+edges:
+  - source: migrate_cpp
+    target: optimize_cpp
+    condition:
+      on_status: success
+
+  - source: migrate_cpp
+    target: END
+    condition:
+      on_status: failed
+
+  - source: optimize_cpp
+    target: END
+    default: true

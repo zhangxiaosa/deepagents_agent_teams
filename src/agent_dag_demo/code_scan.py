@@ -62,10 +62,15 @@ MARKER_DOMAIN: dict[str, str] = {
     "settings.gradle.kts": "java",
 }
 
-DOMAIN_AGENT_HINTS: dict[str, str] = {
+DOMAIN_MIGRATION_AGENTS: dict[str, str] = {
     "cpp": "demo_cpp_migration",
     "sql": "demo_sql_migration",
     "java": "demo_java_migration",
+}
+
+# 迁移后的语言化处理阶段；未配置的语言只返回迁移节点。
+DOMAIN_OPTIMIZATION_AGENTS: dict[str, str] = {
+    "cpp": "demo_cpp_optimization",
 }
 
 DOMAIN_ORDER = ("cpp", "sql", "java", "python", "kotlin")
@@ -223,31 +228,108 @@ def scan_repository(
     }
 
 
-def build_orchestration_hint(domains: list[str], agent_ids: list[str]) -> dict[str, Any]:
-    if not agent_ids:
+def _build_domain_pipeline(
+    domain: str,
+    available_agent_ids: set[str] | None,
+    unavailable_agent_ids: list[str],
+) -> list[dict[str, str]]:
+    """构造单个语言域的标准处理链，例如 C++ 迁移 -> C++ 优化。"""
+
+    migration_agent_id = DOMAIN_MIGRATION_AGENTS.get(domain)
+    if not migration_agent_id:
+        return []
+    if (
+        available_agent_ids is not None
+        and migration_agent_id not in available_agent_ids
+    ):
+        unavailable_agent_ids.append(migration_agent_id)
+        return []
+
+    stages = [
+        {
+            "stage": "migrate",
+            "node_id": f"migrate_{domain}",
+            "agent_id": migration_agent_id,
+        }
+    ]
+
+    optimization_agent_id = DOMAIN_OPTIMIZATION_AGENTS.get(domain)
+    if optimization_agent_id:
+        if (
+            available_agent_ids is not None
+            and optimization_agent_id not in available_agent_ids
+        ):
+            unavailable_agent_ids.append(optimization_agent_id)
+        else:
+            stages.append(
+                {
+                    "stage": "optimize",
+                    "node_id": f"optimize_{domain}",
+                    "agent_id": optimization_agent_id,
+                }
+            )
+
+    return stages
+
+
+def _pipeline_edges(stages: list[dict[str, str]]) -> list[dict[str, str]]:
+    return [
+        {"source": current["node_id"], "target": nxt["node_id"]}
+        for current, nxt in zip(stages, stages[1:])
+    ]
+
+
+def build_orchestration_hint(
+    domains: list[str],
+    pipelines: dict[str, list[dict[str, str]]],
+) -> dict[str, Any]:
+    active_domains = [domain for domain in domains if pipelines.get(domain)]
+    if not active_domains:
         return {
             "shape": "unknown",
             "message": "未扫描到已配置迁移 Agent 对应的语言或构建标记。",
         }
 
-    if len(agent_ids) == 1:
+    branches = []
+    for domain in active_domains:
+        stages = pipelines[domain]
+        branches.append(
+            {
+                "domain": domain,
+                "entry_node_id": stages[0]["node_id"],
+                "terminal_node_id": stages[-1]["node_id"],
+                "nodes": stages,
+                "edges": _pipeline_edges(stages),
+            }
+        )
+
+    if len(branches) == 1:
+        branch = branches[0]
+        if len(branch["nodes"]) == 1:
+            return {
+                "shape": "single_node",
+                "entrypoint": branch["entry_node_id"],
+                "nodes": branch["nodes"],
+                "edges": [],
+            }
+
         return {
-            "shape": "single_node",
-            "entrypoint": "migrate",
-            "nodes": [{"id": "migrate", "agent_id": agent_ids[0]}],
-            "edges": [],
+            "shape": "sequential_chain",
+            "entrypoint": branch["entry_node_id"],
+            "nodes": branch["nodes"],
+            "edges": branch["edges"],
+            "message": "该语言域存在迁移后的标准串行处理阶段。",
         }
 
-    branch_nodes = [f"migrate_{domain}" for domain in domains]
     return {
-        "shape": "parallel_after_scan",
-        "entrypoint": "scan",
-        "parallel_agents": agent_ids,
-        "branch_node_ids": branch_nodes,
-        "join_node": "develop",
+        "shape": "parallel_domain_pipelines",
+        "fanout_after": "scan_or_user_intent",
+        "branches": branches,
+        "entry_node_ids": [branch["entry_node_id"] for branch in branches],
+        "terminal_node_ids": [branch["terminal_node_id"] for branch in branches],
         "message": (
-            "多个迁移域相互独立时，可在扫描节点后 fan-out 并行执行，"
-            "再汇聚到开发或统一校验节点。最终是否全部执行，由主 Agent 结合用户需求决定。"
+            "多个语言域相互独立时可并行执行各自处理链；例如 C++ 分支为迁移后继续优化，"
+            "而 SQL/Java 分支可只执行迁移。是否追加开发、测试或汇聚节点，由主 Agent 结合用户目标决定。"
         ),
     }
 
@@ -257,26 +339,36 @@ def analyze_code_repository(
     *,
     available_agent_ids: set[str] | None = None,
 ) -> dict[str, Any]:
-    """扫描代码仓并把检测到的迁移域映射为当前目录中的候选 Agent。"""
+    """扫描代码仓并把检测到的迁移域映射为候选 Agent 和语言化处理链。"""
 
     profile = scan_repository(project_path)
     domains = profile.get("detected_domains", [])
 
-    recommended_agent_ids: list[str] = []
     unavailable_agent_ids: list[str] = []
+    pipelines: dict[str, list[dict[str, str]]] = {}
+    recommended_agent_ids: list[str] = []
+
     for domain in domains:
-        agent_id = DOMAIN_AGENT_HINTS.get(domain)
-        if not agent_id:
+        stages = _build_domain_pipeline(
+            domain,
+            available_agent_ids,
+            unavailable_agent_ids,
+        )
+        if not stages:
             continue
-        if available_agent_ids is not None and agent_id not in available_agent_ids:
-            unavailable_agent_ids.append(agent_id)
-            continue
-        recommended_agent_ids.append(agent_id)
+        pipelines[domain] = stages
+        # 入口 Agent 通常是迁移 Agent，保留该字段以兼容“先定位迁移 Agent”的用法。
+        recommended_agent_ids.append(stages[0]["agent_id"])
+
+    pipeline_agent_ids = [
+        stage["agent_id"]
+        for domain in domains
+        for stage in pipelines.get(domain, [])
+    ]
 
     profile["recommended_agent_ids"] = recommended_agent_ids
-    profile["unavailable_agent_ids"] = unavailable_agent_ids
-    profile["orchestration_hint"] = build_orchestration_hint(
-        domains,
-        recommended_agent_ids,
-    )
+    profile["pipeline_agent_ids"] = pipeline_agent_ids
+    profile["domain_pipelines"] = pipelines
+    profile["unavailable_agent_ids"] = sorted(set(unavailable_agent_ids))
+    profile["orchestration_hint"] = build_orchestration_hint(domains, pipelines)
     return profile

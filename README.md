@@ -216,6 +216,14 @@ Agent 数量固定且规模较小时，不再提供 `list_business_agents`、`ge
 
 `scan_code_repository` 只读取文件名、目录名和构建标记，不读取源码正文，因此不会在识别阶段触发敏感文件审批。扫描结果是仓库事实；如果用户明确说“只迁移 C++”，主 Agent 仍应结合对话需求从候选结果中选择单 Agent 或子集，而不是机械执行全部检测域。
 
+扫描结果同时返回 `domain_pipelines`，用于表达同一语言域内的阶段顺序。当前内置策略是：
+
+- C++：`demo_cpp_migration -> demo_cpp_optimization`；
+- SQL：`demo_sql_migration`；
+- Java：`demo_java_migration`。
+
+因此，单独扫描 C++ 示例仓时，`orchestration_hint.shape=sequential_chain`，入口节点为 `migrate_cpp`，终态节点为 `optimize_cpp`；扫描多语言聚合目录时，shape 为 `parallel_domain_pipelines`，各语言分支可并行，且 C++ 分支比 SQL/Java 分支多一个优化阶段。该 hint 只提供编排骨架，最终节点范围仍由用户目标和主 Agent 决策共同确定。
+
 CLI 也可以脱离模型直接扫描：
 
 ```bash
@@ -410,16 +418,17 @@ LangGraph 会并行执行两个分支，并在汇聚节点等待同一轮并行�
 `configs/agents/` 下提供一组不绑定业务工具的演示 Agent，只要求模型输出简短过程文本：
 
 - `demo_migration.yaml`、`demo_development.yaml`、`demo_tuning.yaml`；
-- `demo_scan.yaml`、`demo_cpp_migration.yaml`、`demo_sql_migration.yaml`、`demo_java_migration.yaml`；
+- `demo_scan.yaml`、`demo_cpp_migration.yaml`、`demo_cpp_optimization.yaml`、`demo_sql_migration.yaml`、`demo_java_migration.yaml`；
 - `demo_perf_sampling.yaml`、`demo_source_modification.yaml`。
 
-对应四条工作流：
+对应五条工作流：
 
 | 演进阶段 | Workflow | 执行形态 |
 |---|---|---|
 | 单任务直连 | `single_cpp_migration.yaml` | 一个 Agent 节点、无边；引擎返回 `execution_mode=direct`，直接调用 Agent |
 | 串行链路 | `simple_migrate_develop_tune.yaml` | 迁移 → 开发 → 调优，失败进入 END |
 | 并行迁移 | `parallel_multilang_migration.yaml` | 扫描后 fan-out 到 C++/SQL/Java，三个分支共同汇入开发节点 |
+| C++ 迁移优化链 | `cpp_migrate_optimize.yaml` | C++ 迁移成功后进入 C++ 源码优化，迁移失败直接结束 |
 | 条件循环 | `iterative_tuning_loop.yaml` | 迁移 → 开发 → 采样 → 修改；修改次数小于 2 时回到采样，否则结束 |
 
 一键真实模型运行：
@@ -435,6 +444,7 @@ set -a && . ./.env && set +a
 single_cpp_migration             completed | direct
 simple_migrate_develop_tune      completed | dag
 parallel_multilang_migration     completed | dag
+cpp_migrate_optimize             completed | dag
 iterative_tuning_loop            completed | dag
 ```
 

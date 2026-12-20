@@ -37,6 +37,8 @@ PLANNER_SYSTEM_PROMPT = """你是研发效能平台的工作流编排架构师�
 8. 最终必须调用 submit_workflow 提交 WorkflowSpec，不要只在普通回复中输出 JSON。
 9. 如果 submit_workflow 返回校验错误，应修正后重新提交，直到成功。
 
+编排时应结合扫描结果中的 `domain_pipelines` 和 `orchestration_hint`：当用户目标是迁移、代码现代化或未明确限制阶段时，检测到 C++ 可按 `migrate_cpp -> optimize_cpp` 编排；若用户明确说“只迁移”，则只保留迁移节点。Java/SQL 当前只推荐迁移阶段，不要自动追加 C++ 优化节点。多个语言域相互独立时可并行执行各自链路，再按用户目标决定是否汇聚。
+
 典型研发链路：源码迁移 -> 编译/静态检查 -> 源码优化 -> 性能基准 -> 不达标则回到优化节点，达标后结束。
 """
 
