@@ -38,6 +38,7 @@ def build_chat_model(model_ref: str | None = None) -> BaseChatModel:
             api_key=api_key,
             base_url=base_url or "https://api.deepseek.com",
             temperature=0.2,
+            streaming=True,
             use_responses_api=False,
         )
 

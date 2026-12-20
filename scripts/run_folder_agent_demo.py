@@ -35,7 +35,13 @@ from agent_dag_demo.code_scan import analyze_code_repository  # noqa: E402
 from agent_dag_demo.config import load_agent_catalog  # noqa: E402
 from agent_dag_demo.engine import WorkflowEngine, build_agent_resolver  # noqa: E402
 from agent_dag_demo.planner import create_planner_agent  # noqa: E402
+from agent_dag_demo.streaming import (  # noqa: E402
+    STREAM_EVENTS,
+    AgentStreamCallback,
+    truncate_text,
+)
 from agent_dag_demo.visualization import DAGProgressTracker  # noqa: E402
+from langchain_core.runnables.config import merge_configs  # noqa: E402
 
 
 def now_slug() -> str:
@@ -310,11 +316,51 @@ def main() -> int:
     planner_messages: list[dict[str, Any]] = []
     spec = None
 
+    token_line_open = False
+
+    def planner_stream_event(event_name: str, payload: dict[str, Any]) -> None:
+        nonlocal token_line_open
+        if event_name == "agent_token":
+            token = str(payload.get("token") or "")
+            if token:
+                print(token, end="", flush=True)
+                token_line_open = True
+            return
+
+        if token_line_open:
+            print(flush=True)
+            token_line_open = False
+
+        tool = payload.get("tool") or "tool"
+        if event_name == "tool_started":
+            tool_input = truncate_text(payload.get("input_preview"), 300)
+            suffix = f" | {tool_input}" if tool_input else ""
+            print(f"  🔧 Planner 调用工具 {tool}{suffix}", flush=True)
+        elif event_name == "tool_finished":
+            output = truncate_text(payload.get("output_preview"), 300)
+            if output:
+                print(f"  ↳ {tool} 返回: {output}", flush=True)
+
     try:
+        planner_config = merge_configs(
+            {"recursion_limit": 30},
+            {
+                "callbacks": [
+                    AgentStreamCallback(
+                        lambda event_name, payload: planner_stream_event(
+                            event_name,
+                            payload,
+                        )
+                    )
+                ]
+            },
+        )
         planner_result = planner_agent.invoke(
             {"messages": [{"role": "user", "content": task}]},
-            config={"recursion_limit": 30},
+            config=planner_config,
         )
+        if token_line_open:
+            print(flush=True)
         planner_messages = [
             message_to_dict(message)
             for message in planner_result.get("messages", [])
@@ -351,6 +397,12 @@ def main() -> int:
         tracker = DAGProgressTracker(spec, output_dir=dag_dir, echo=True)
 
         def event_callback(node_id: str, update: dict[str, Any]) -> None:
+            # Token/工具增量只用于终端实时展示；最终文本已在节点结果中落盘，
+            # 不把每个 token 写入 events.json，避免事件文件膨胀。
+            if str(update.get("event") or "") in STREAM_EVENTS:
+                tracker.ingest(node_id, update)
+                return
+
             events.append(
                 {
                     "node_id": node_id,

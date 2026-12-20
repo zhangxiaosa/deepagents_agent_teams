@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .schemas import AgentNodeSpec, ApprovalNodeSpec, END as SCHEMA_END, WorkflowSpec
+from .streaming import STREAM_EVENTS, truncate_text
 
 STATUS_ICON = {
     "pending": "○",
@@ -71,6 +72,7 @@ class DAGProgressTracker:
         self.visits: dict[str, int] = {}
         self.attempts: dict[str, int] = {}
         self.events: list[dict[str, Any]] = []
+        self._open_token_lines: set[str] = set()
         self._lock = threading.RLock()
         self._sequence = 0
 
@@ -95,6 +97,12 @@ class DAGProgressTracker:
 
         with self._lock:
             event_name = str(update.get("event") or "node_update")
+
+            if event_name in STREAM_EVENTS:
+                if self.echo:
+                    self._print_stream_event(node_id, event_name, update)
+                return
+
             outputs = update.get("outputs") if isinstance(update.get("outputs"), dict) else {}
             node_output = outputs.get(node_id) if isinstance(outputs, dict) else None
 
@@ -134,6 +142,9 @@ class DAGProgressTracker:
 
             if node_id not in {n.id for n in self.spec.nodes} and node_id.startswith("__"):
                 return
+
+            if transition is not None and transition[0] == "finished":
+                self._close_token_line(node_id)
 
             if self.echo and transition is not None:
                 self._print_transition(node_id, transition[0], transition[1], transition[2])
@@ -215,6 +226,35 @@ class DAGProgressTracker:
         with self._lock:
             self._write_files(self.render_board(), self.render_mermaid(), final=False)
 
+    def _close_token_line(self, node_id: str) -> None:
+        if node_id in self._open_token_lines:
+            print(flush=True)
+            self._open_token_lines.discard(node_id)
+
+    def _print_stream_event(
+        self,
+        node_id: str,
+        event_name: str,
+        update: dict[str, Any],
+    ) -> None:
+        if event_name == "agent_token":
+            token = str(update.get("token") or "")
+            if token:
+                print(token, end="", flush=True)
+                self._open_token_lines.add(node_id)
+            return
+
+        self._close_token_line(node_id)
+        tool = update.get("tool") or "tool"
+        if event_name == "tool_started":
+            tool_input = truncate_text(update.get("input_preview"), 300)
+            suffix = f" | {tool_input}" if tool_input else ""
+            print(f"    🔧 调用工具 {tool}{suffix}", flush=True)
+        elif event_name == "tool_finished":
+            output = truncate_text(update.get("output_preview"), 300)
+            if output:
+                print(f"    ↳ {tool} 返回: {output}", flush=True)
+
     def _print_transition(
         self,
         node_id: str,
@@ -245,6 +285,22 @@ class DAGProgressTracker:
             f"{icon} [{done}/{total}] {node_id} {action}: {label}{visit}",
             flush=True,
         )
+
+        if event_type == "finished" and status == "success":
+            waiting = [
+                node.id
+                for node in self.spec.nodes
+                if self.statuses.get(node.id) == "pending"
+            ]
+            if waiting:
+                preview = ", ".join(waiting[:3])
+                more = " ..." if len(waiting) > 3 else ""
+                print(
+                    f"    ↳ 当前完成 {done}/{total}；等待节点: {preview}{more}",
+                    flush=True,
+                )
+            else:
+                print(f"    ↳ 全部 {total} 个节点已处理", flush=True)
 
     def render_board(self) -> str:
         lines = [

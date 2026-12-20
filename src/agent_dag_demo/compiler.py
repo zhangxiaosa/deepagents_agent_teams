@@ -17,6 +17,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
+from langchain_core.runnables.config import merge_configs
 from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
@@ -31,6 +32,7 @@ from .schemas import (
     WorkflowSpec,
 )
 from .state import WorkflowState
+from .streaming import AgentStreamCallback
 
 AgentResolver = Mapping[str, Any] | Callable[[str], Any]
 _TEMPLATE_RE = re.compile(r"{{\s*([^{}]+?)\s*}}")
@@ -211,9 +213,19 @@ class DAGCompiler:
 
             for attempt in range(1, node.retry.max_attempts + 1):
                 try:
+                    stream_callback = AgentStreamCallback(
+                        lambda event_name, payload: self.emit_event(
+                            node.id,
+                            {"event": event_name, **payload},
+                        )
+                    )
+                    run_config = merge_configs(
+                        config,
+                        {"callbacks": [stream_callback]},
+                    )
                     result = agent.invoke(
                         {"messages": [HumanMessage(content=prompt)]},
-                        config,
+                        run_config,
                     )
                     output = self._extract_text(result)
                     return {
